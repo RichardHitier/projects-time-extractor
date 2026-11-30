@@ -58,7 +58,7 @@ CSV_COLUMNS = ["date", "project", "task", "minutes", "startTime", "endTime"]
 EXPORT_TYPES = {"finish", "pause"}
 SECRET = os.environ.get("WEBHOOK_SECRET", "").strip("/")
 PORT = int(os.environ.get("WEBHOOK_PORT", "5000"))
-APP_VERSION = "0.64.1"  # affiché en pied de page (miroir de pyproject.toml)
+APP_VERSION = "0.65.0"  # affiché en pied de page (miroir de pyproject.toml)
 
 BILLABLE_PROJECTS = {p.lower() for p in _config.get("BILLABLE_PROJECTS", [])}
 BILLABLE_MAX_HOURS = 4
@@ -813,9 +813,9 @@ def _week_header_bar(total_hours, max_hours, value_x, bar_end_x=None, label_x=20
     `show_value=False` drops that figure — /live carries the total in the chart
     title instead, so repeating it beside the bar would be redundant.
 
-    `expected_hours` (cf. expected_week_hours) draws a red marker where the
-    fill should have reached by now, and tints the gap between the fill's end
-    and the marker: red when behind schedule, green when ahead."""
+    `expected_hours` (cf. expected_week_hours) draws a marker where the fill
+    should have reached by now: red when behind schedule, green when ahead.
+    The gap itself is written on the title line (cf. _expected_gap_title_svg)."""
     bar_x = label_x
     if bar_end_x is None:
         bar_end_x = value_x - 12
@@ -845,26 +845,19 @@ def _week_header_bar(total_hours, max_hours, value_x, bar_end_x=None, label_x=20
         for i in range(1, divisions)
     )
     # Libellés de répartition, chacun centré dans son segment : heures faites
-    # (texte foncé), écart à l'attendu (dans la zone rouge/verte), heures
-    # restantes (texte clair). Sans `expected_hours` l'écart est vide et l'on
-    # retrouve deux segments. Omis si le segment est trop étroit pour le texte.
+    # (texte foncé) dans le remplissage, heures restantes (texte clair) dans le
+    # fond. L'écart à l'attendu n'est pas ici mais sur la ligne du titre (cf.
+    # _expected_gap_title_svg). Omis si le segment est trop étroit pour le texte.
     label_attrs = (
         f'y="{y + height // 2 + 5}" text-anchor="middle" '
         f'font-family="system-ui, sans-serif" font-size="13" font-weight="700"'
     )
     inner_x, inner_end = bar_x + 3, bar_x + bar_w - 3
     x_done = inner_x + fill_w
-    x_expected = x_done
-    if expected_hours is not None and max_hours:
-        x_expected = _header_bar_x(expected_hours, max_hours, bar_x, bar_w)
-    lo, hi = sorted((x_done, x_expected))
-    behind = x_done < x_expected
     remaining = max(0, max_hours - total_hours)
     segments = [
-        (inner_x, lo, _format_hm(total_hours), "#1a1a19"),
-        (lo, hi, _format_hm(abs(total_hours - (expected_hours or 0))),
-         "#ffffff" if behind else "#1a1a19"),
-        (hi, inner_end, _format_hm(remaining) if remaining > 0 else "", "#c3c2b7"),
+        (inner_x, x_done, _format_hm(total_hours), "#1a1a19"),
+        (x_done, inner_end, _format_hm(remaining) if remaining > 0 else "", "#c3c2b7"),
     ]
     split_labels = "".join(
         f'<text x="{(x0 + x1) / 2:.1f}" {label_attrs} fill="{color}">{text}</text>'
@@ -881,7 +874,6 @@ def _week_header_bar(total_hours, max_hours, value_x, bar_end_x=None, label_x=20
     return f'''
   <rect x="{bar_x}" y="{y}" width="{bar_w}" height="{height}" rx="{corner_radius}" fill="#2e2e2b"/>
   {fill_rect}
-  {_expected_gap_svg(total_hours, expected_hours, max_hours, bar_x, bar_w, y, height)}
   {overflow_rect}
   {ticks}
   {split_labels}
@@ -889,9 +881,8 @@ def _week_header_bar(total_hours, max_hours, value_x, bar_end_x=None, label_x=20
   {value_text}'''
 
 
-EXPECTED_MARKER_COLOR = "#e5484d"   # repère « attendu » et zone de retard
-EXPECTED_AHEAD_COLOR = "#3fb950"    # zone d'avance
-EXPECTED_AHEAD_MARKER_COLOR = "#0f5323"  # repère en avance : foncé, lisible sur gris et vert clairs
+EXPECTED_MARKER_COLOR = "#e5484d"   # repère « attendu » et écart en retard
+EXPECTED_AHEAD_COLOR = "#3fb950"    # repère « attendu » et écart en avance
 
 
 def _header_bar_x(hours, max_hours, bar_x, bar_w):
@@ -900,22 +891,25 @@ def _header_bar_x(hours, max_hours, bar_x, bar_w):
     return bar_x + 3 + (bar_w - 6) * ratio
 
 
-def _expected_gap_svg(total_hours, expected_hours, max_hours, bar_x, bar_w, y, height):
-    """Translucent band between the fill's end and the expected marker: red
-    when `total_hours` is behind `expected_hours`, green when ahead."""
-    if expected_hours is None or not max_hours:
+def _expected_gap_title_svg(total_hours, expected_hours, left_x, right_x, y=18):
+    """Gap to `expected_hours` on the chart title's line: « retard: h:mm » in
+    red flush left at `left_x` when behind, « avance: h:mm » in green flush
+    right at `right_x` when ahead. Nothing without `expected_hours` or when the
+    gap rounds to zero."""
+    if expected_hours is None:
         return ""
-    x_done = _header_bar_x(total_hours, max_hours, bar_x, bar_w)
-    x_expected = _header_bar_x(expected_hours, max_hours, bar_x, bar_w)
-    if abs(x_expected - x_done) < 0.5:
-        return ""
-    color = EXPECTED_MARKER_COLOR if x_done < x_expected else EXPECTED_AHEAD_COLOR
-    x0, x1 = sorted((x_done, x_expected))
     gap = _format_hm(abs(total_hours - expected_hours))
-    word = "retard" if x_done < x_expected else "avance"
+    if gap == _format_hm(0):
+        return ""
+    if total_hours < expected_hours:
+        x, anchor, color, word = left_x, "start", EXPECTED_MARKER_COLOR, "retard"
+    else:
+        x, anchor, color, word = right_x, "end", EXPECTED_AHEAD_COLOR, "avance"
     return (
-        f'<rect x="{x0:.1f}" y="{y + 3}" width="{x1 - x0:.1f}" height="{height - 6}" '
-        f'fill="{color}" opacity=".45"><title>{word} : {gap}</title></rect>'
+        f'<text x="{x}" y="{y}" text-anchor="{anchor}" '
+        f'font-family="system-ui, sans-serif" '
+        f'font-size="{CHART_TITLE_SIZE}" font-weight="{CHART_TITLE_WEIGHT}" '
+        f'fill="{color}">{word}: {gap}</text>'
     )
 
 
@@ -926,7 +920,7 @@ def _expected_marker_svg(total_hours, expected_hours, max_hours, bar_x, bar_w, y
     if expected_hours is None or not max_hours:
         return ""
     x = _header_bar_x(expected_hours, max_hours, bar_x, bar_w)
-    color = EXPECTED_MARKER_COLOR if total_hours < expected_hours else EXPECTED_AHEAD_MARKER_COLOR
+    color = EXPECTED_MARKER_COLOR if total_hours < expected_hours else EXPECTED_AHEAD_COLOR
     return (
         f'<line x1="{x:.1f}" y1="{y + 3}" x2="{x:.1f}" y2="{y + height - 3}" '
         f'stroke="{color}" stroke-width="3">'
@@ -1172,8 +1166,9 @@ def render_week_svg(day_hours, max_hours=BILLABLE_MAX_HOURS, week_max_hours=BILL
     `hours_format` formats the figure of each row. `ref_label` captions the
     end-of-bar marker. `title_totals=False` uses `title_label` as the whole title.
 
-    `expected_hours` : repère rouge « où je devrais en être » sur la barre
-    d'en-tête (cf. _week_header_bar).
+    `expected_hours` : repère « où je devrais en être » sur la barre d'en-tête
+    (cf. _week_header_bar), et écart écrit sur la ligne du titre : retard à
+    gauche, avance à droite (cf. _expected_gap_title_svg).
     """
     width = 640
     row_h, row_gap = 22, 12
@@ -1289,6 +1284,10 @@ def render_week_svg(day_hours, max_hours=BILLABLE_MAX_HOURS, week_max_hours=BILL
             y=title_h + 4, show_value=not (show_title and title_totals),
             expected_hours=expected_hours,
         )
+        if show_title:
+            header_bar += _expected_gap_title_svg(
+                total_hours, expected_hours, 20 + 3, WEEK_HOURS_RIGHT_X,
+            )
     month_labels = ""
     if month_groups:
         month_labels = _month_labels_svg(

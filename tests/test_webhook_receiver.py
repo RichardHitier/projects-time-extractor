@@ -1729,25 +1729,44 @@ def test_billable_week_svg_marker_only_on_current_week(tmp_path):
     assert marker not in client.get("/billable-week.svg?w=1").get_data(as_text=True)
 
 
-def test_expected_gap_is_red_when_behind_green_when_ahead():
-    rows = [("Mardi 24/11", 0.0)]
-    behind = webhook_receiver.render_week_svg(rows, expected_hours=6)
-    assert f'fill="{webhook_receiver.EXPECTED_MARKER_COLOR}" opacity=".45"' in behind
-    assert "retard : 6:00" in behind
+def test_expected_gap_is_on_the_title_line_left_when_behind_right_when_ahead():
+    behind = webhook_receiver.render_week_svg([("Mardi 24/11", 0.0)], expected_hours=6)
+    assert re.search(
+        rf'<text x="23" y="18" text-anchor="start" [^>]*'
+        rf'fill="{webhook_receiver.EXPECTED_MARKER_COLOR}">retard: 6:00</text>', behind)
 
     ahead = webhook_receiver.render_week_svg([("Mardi 24/11", 7.5)], expected_hours=6)
-    assert f'fill="{webhook_receiver.EXPECTED_AHEAD_COLOR}" opacity=".45"' in ahead
-    assert "avance : 1:30" in ahead
+    assert re.search(
+        rf'<text x="{webhook_receiver.WEEK_HOURS_RIGHT_X}" y="18" text-anchor="end" [^>]*'
+        rf'fill="{webhook_receiver.EXPECTED_AHEAD_COLOR}">avance: 1:30</text>', ahead)
+
+    on_time = webhook_receiver.render_week_svg([("Mardi 24/11", 6.0)], expected_hours=6)
+    assert "retard:" not in on_time and "avance:" not in on_time
 
 
-def test_header_bar_writes_the_gap_inside_the_colored_zone():
+def test_expected_gap_has_no_colored_zone_in_the_header_bar():
     svg = webhook_receiver.render_week_svg([("Mardi 24/11", 2.25)], expected_hours=6)
-    labels = re.findall(r'font-weight="700" fill="[^"]+">([^<]+)</text>', svg)
-    assert labels == ["2:15", "3:45", "17:45"]  # fait, retard, reste
+    assert 'opacity=".45"' not in svg
+
+
+def test_header_bar_centres_done_and_remaining_on_their_own_zones():
+    # 12:04 faites, 17:00 attendues : le reste (7:56) se centre entre la fin du
+    # remplissage et le bout de la barre, pas après le repère.
+    done = 12 + 4 / 60
+    svg = webhook_receiver.render_week_svg([("Mardi 24/11", done)], expected_hours=17)
+    labels = re.findall(
+        r'<text x="([0-9.]+)" [^>]*text-anchor="middle" [^>]*font-weight="700" '
+        r'fill="[^"]+">([^<]+)</text>', svg)
+    bar_x, bar_w = 20, webhook_receiver.WEEK_BAR_END_X - 20
+    inner_x, inner_end = bar_x + 3, bar_x + bar_w - 3
+    x_done = webhook_receiver._header_bar_x(done, 20, bar_x, bar_w)
+    assert [text for _, text in labels] == ["12:04", "7:56"]
+    assert float(labels[0][0]) == pytest.approx((inner_x + x_done) / 2, abs=0.1)
+    assert float(labels[1][0]) == pytest.approx((x_done + inner_end) / 2, abs=0.1)
 
 
 def test_expected_marker_turns_green_once_caught_up():
     behind = webhook_receiver.render_week_svg([("Mardi 24/11", 2.25)], expected_hours=6)
     ahead = webhook_receiver.render_week_svg([("Mardi 24/11", 7.5)], expected_hours=6)
     assert f'stroke="{webhook_receiver.EXPECTED_MARKER_COLOR}" stroke-width="3"' in behind
-    assert f'stroke="{webhook_receiver.EXPECTED_AHEAD_MARKER_COLOR}" stroke-width="3"' in ahead
+    assert f'stroke="{webhook_receiver.EXPECTED_AHEAD_COLOR}" stroke-width="3"' in ahead
